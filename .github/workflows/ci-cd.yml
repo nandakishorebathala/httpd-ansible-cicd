@@ -96,7 +96,7 @@ jobs:
         run: |
           printf '%s\n' "$AWX_CA_CERT" > awx-ca.pem
 
-          curl --fail --silent --show-error \
+          curl --fail-with-body --silent --show-error --include \
             --cacert awx-ca.pem \
             --request PATCH \
             --header "Authorization: Bearer ${AWX_TOKEN}" \
@@ -110,7 +110,7 @@ jobs:
           AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
           AWX_JOB_TEMPLATE_ID: ${{ secrets.AWX_JOB_TEMPLATE_ID }}
         run: |
-          curl --fail --silent --show-error \
+          curl --fail-with-body --silent --show-error \
             --cacert awx-ca.pem \
             --request POST \
             --header "Authorization: Bearer ${AWX_TOKEN}" \
