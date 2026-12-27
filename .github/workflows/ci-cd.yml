@@ -13,17 +13,20 @@ on:
   workflow_dispatch:
     inputs:
       selected_playbook:
-        description: "Which playbook do you want to execute?"
+        description: "Enter playbook path (e.g. playbooks/create_user.yml)"
         required: true
-        type: choice
-        options:
-          - create_user.yml
-          - install_httpd.yml
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     name: Validate Ansible Code
     runs-on: ubuntu-latest
+
+    outputs:
+      playbook: ${{ steps.selection.outputs.playbook }}
 
     steps:
       - name: Checkout Repository
@@ -39,20 +42,88 @@ jobs:
           python -m pip install --upgrade pip
           pip install ansible-core ansible-lint yamllint
 
-      - name: YAML Lint
-        run: yamllint .
+      - name: Validate Selected Playbook
+        id: selection
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PLAYBOOK: ${{ inputs.selected_playbook }}
+        run: |
+          echo "Selected playbook: $PLAYBOOK"
 
-      - name: Syntax Check - Create User
-        run: ansible-playbook --syntax-check playbooks/create_user.yml
+          # Validate playbook path format
+          if [[ ! "$PLAYBOOK" =~ ^playbooks/[A-Za-z0-9_./-]+\.ya?ml$ ]]; then
+            echo "ERROR: Invalid playbook path."
+            exit 1
+          fi
 
-      - name: Syntax Check - Install HTTPD
-        run: ansible-playbook --syntax-check playbooks/install_httpd.yml
+          # Prevent directory traversal
+          if [[ "$PLAYBOOK" == *"/../"* ]] || [[ "$PLAYBOOK" == *"/.." ]]; then
+            echo "ERROR: Directory traversal is not allowed."
+            exit 1
+          fi
 
-      - name: Ansible Lint - Create User
-        run: ansible-lint playbooks/create_user.yml
+          # Check file existence
+          if [ ! -f "$PLAYBOOK" ]; then
+            echo "ERROR: Playbook does not exist: $PLAYBOOK"
+            exit 1
+          fi
 
-      - name: Ansible Lint - Install HTTPD
-        run: ansible-lint playbooks/install_httpd.yml
+          # Ensure file is inside playbooks directory
+          REAL_PATH=$(realpath -e "$PLAYBOOK")
+          REAL_DIR=$(realpath -e playbooks)
+
+          case "$REAL_PATH" in
+            "$REAL_DIR"/*) ;;
+            *)
+              echo "ERROR: File must be inside playbooks directory."
+              exit 1
+              ;;
+          esac
+
+          echo "playbook=$PLAYBOOK" >> "$GITHUB_OUTPUT"
+
+          echo "Playbook validation successful!"
+
+      - name: YAML Lint - Selected Playbook
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PLAYBOOK: ${{ inputs.selected_playbook }}
+        run: |
+          yamllint "$PLAYBOOK"
+
+      - name: Ansible Syntax Check
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PLAYBOOK: ${{ inputs.selected_playbook }}
+        run: |
+          ansible-playbook --syntax-check "$PLAYBOOK"
+
+      - name: Ansible Lint
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PLAYBOOK: ${{ inputs.selected_playbook }}
+        run: |
+          ansible-lint "$PLAYBOOK"
+
+      - name: Validate All Playbooks
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          mapfile -t PLAYBOOKS < <(
+            find playbooks -type f \( -name '*.yml' -o -name '*.yaml' \)
+          )
+
+          if [ ${#PLAYBOOKS[@]} -eq 0 ]; then
+            echo "No playbooks found!"
+            exit 1
+          fi
+
+          for PLAYBOOK in "${PLAYBOOKS[@]}"; do
+            echo "Validating $PLAYBOOK"
+
+            yamllint "$PLAYBOOK"
+            ansible-playbook --syntax-check "$PLAYBOOK"
+            ansible-lint "$PLAYBOOK"
+          done
 
   deploy:
     name: Update AWX Template and Deploy
@@ -66,34 +137,28 @@ jobs:
       cancel-in-progress: false
 
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
       - name: Determine Selected Playbook
         id: selection
         env:
-          SELECTED_PLAYBOOK: ${{ inputs.selected_playbook }}
+          PLAYBOOK: ${{ needs.validate.outputs.playbook }}
         run: |
-          case "$SELECTED_PLAYBOOK" in
-            create_user.yml)
-              PLAYBOOK="playbooks/create_user.yml"
-              ;;
-            install_httpd.yml)
-              PLAYBOOK="playbooks/install_httpd.yml"
-              ;;
-            *)
-              echo "Invalid playbook selection"
-              exit 1
-              ;;
-          esac
-
+          echo "Selected playbook: $PLAYBOOK"
           echo "playbook=$PLAYBOOK" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare AWX Certificate
+        env:
+          AWX_CA_CERT: ${{ secrets.AWX_CA_CERT }}
+        run: |
+          printf '%s\n' "$AWX_CA_CERT" > awx-ca.pem
 
       - name: Synchronize AWX Project
         env:
           AWX_URL: ${{ secrets.AWX_URL }}
           AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
-          AWX_CA_CERT: ${{ secrets.AWX_CA_CERT }}
         run: |
-          printf '%s\n' "$AWX_CA_CERT" > awx-ca.pem
-
           echo "Starting AWX Project synchronization..."
 
           RESPONSE=$(curl --fail-with-body --silent --show-error \
@@ -151,17 +216,15 @@ jobs:
           echo "Updating AWX Job Template..."
           echo "Selected playbook: $PLAYBOOK"
 
-          RESPONSE=$(curl --fail-with-body --silent --show-error \
-            --include \
+          curl --fail-with-body --silent --show-error --include \
             --cacert awx-ca.pem \
             --request PATCH \
             --header "Authorization: Bearer ${AWX_TOKEN}" \
             --header "Content-Type: application/json" \
-            --data "{\"playbook\":\"${PLAYBOOK}\"}" \
-            "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/")
+            --data "$(jq -n --arg playbook "$PLAYBOOK" '{playbook: $playbook}')" \
+            "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/"
 
-          echo "AWX Job Template update response:"
-          echo "$RESPONSE"
+          echo "AWX Job Template updated successfully!"
 
       - name: Launch AWX Job Template
         env:
