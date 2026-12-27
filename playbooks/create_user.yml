@@ -1,0 +1,13 @@
+---
+- name: Create Linux user
+  hosts: hemalatha
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Create user
+      ansible.builtin.user:
+        name: stark-solutions
+        password: "{{ 'Welcome@123' | password_hash('sha512') }}"
+        state: present
+...

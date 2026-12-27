@@ -1,13 +1,24 @@
 ---
-name: HTTPD Ansible CI-CD
+name: Ansible CI-CD
 
 on:
   push:
     branches:
       - main
+
   pull_request:
     branches:
       - main
+
+  workflow_dispatch:
+    inputs:
+      selected_playbook:
+        description: "Which playbook do you want to execute?"
+        required: true
+        type: choice
+        options:
+          - create_user.yml
+          - install_httpd.yml
 
 jobs:
   validate:
@@ -31,32 +42,78 @@ jobs:
       - name: YAML Lint
         run: yamllint .
 
-      - name: Ansible Syntax Check
+      - name: Syntax Check - Create User
+        run: ansible-playbook --syntax-check playbooks/create_user.yml
+
+      - name: Syntax Check - Install HTTPD
         run: ansible-playbook --syntax-check playbooks/install_httpd.yml
 
-      - name: Ansible Lint
+      - name: Ansible Lint - Create User
+        run: ansible-lint playbooks/create_user.yml
+
+      - name: Ansible Lint - Install HTTPD
         run: ansible-lint playbooks/install_httpd.yml
 
   deploy:
-    name: Trigger AWX Deployment
+    name: Update AWX Template and Deploy
     runs-on: ubuntu-latest
     needs: validate
 
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch'
+
+    concurrency:
+      group: awx-template-178
+      cancel-in-progress: false
 
     steps:
-      - name: Trigger AWX Job Template
+      - name: Determine Selected Playbook
+        id: selection
+        env:
+          SELECTED_PLAYBOOK: ${{ inputs.selected_playbook }}
+        run: |
+          case "$SELECTED_PLAYBOOK" in
+            create_user.yml)
+              PLAYBOOK="playbooks/create_user.yml"
+              ;;
+            install_httpd.yml)
+              PLAYBOOK="playbooks/install_httpd.yml"
+              ;;
+            *)
+              echo "Invalid playbook selection"
+              exit 1
+              ;;
+          esac
+
+          echo "playbook=$PLAYBOOK" >> "$GITHUB_OUTPUT"
+
+      - name: Update AWX Job Template
         env:
           AWX_URL: ${{ secrets.AWX_URL }}
           AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
           AWX_JOB_TEMPLATE_ID: ${{ secrets.AWX_JOB_TEMPLATE_ID }}
           AWX_CA_CERT: ${{ secrets.AWX_CA_CERT }}
+          PLAYBOOK: ${{ steps.selection.outputs.playbook }}
         run: |
           printf '%s\n' "$AWX_CA_CERT" > awx-ca.pem
 
+          curl --fail --silent --show-error \
+            --cacert awx-ca.pem \
+            --request PATCH \
+            --header "Authorization: Bearer ${AWX_TOKEN}" \
+            --header "Content-Type: application/json" \
+            --data "{\"playbook\":\"${PLAYBOOK}\"}" \
+            "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/"
+
+      - name: Launch AWX Job Template
+        env:
+          AWX_URL: ${{ secrets.AWX_URL }}
+          AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
+          AWX_JOB_TEMPLATE_ID: ${{ secrets.AWX_JOB_TEMPLATE_ID }}
+        run: |
           curl --fail --silent --show-error \
             --cacert awx-ca.pem \
             --request POST \
             --header "Authorization: Bearer ${AWX_TOKEN}" \
             --header "Content-Type: application/json" \
             "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/launch/"
+...
