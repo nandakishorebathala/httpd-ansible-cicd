@@ -86,23 +86,82 @@ jobs:
 
           echo "playbook=$PLAYBOOK" >> "$GITHUB_OUTPUT"
 
+      - name: Synchronize AWX Project
+        env:
+          AWX_URL: ${{ secrets.AWX_URL }}
+          AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
+          AWX_CA_CERT: ${{ secrets.AWX_CA_CERT }}
+        run: |
+          printf '%s\n' "$AWX_CA_CERT" > awx-ca.pem
+
+          echo "Starting AWX Project synchronization..."
+
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --cacert awx-ca.pem \
+            --request POST \
+            --header "Authorization: Bearer ${AWX_TOKEN}" \
+            "${AWX_URL%/}/api/v2/projects/177/update/")
+
+          echo "Project update response: $RESPONSE"
+
+          UPDATE_ID=$(echo "$RESPONSE" | jq -r '.id')
+
+          if [ -z "$UPDATE_ID" ] || [ "$UPDATE_ID" = "null" ]; then
+            echo "Could not obtain project update ID"
+            exit 1
+          fi
+
+          echo "Project Update ID: $UPDATE_ID"
+          echo "Waiting for synchronization to finish..."
+
+          for i in {1..60}; do
+            STATUS=$(curl --fail-with-body --silent --show-error \
+              --cacert awx-ca.pem \
+              --header "Authorization: Bearer ${AWX_TOKEN}" \
+              "${AWX_URL%/}/api/v2/project_updates/${UPDATE_ID}/" \
+              | jq -r '.status')
+
+            echo "Project synchronization status: $STATUS"
+
+            if [ "$STATUS" = "successful" ]; then
+              echo "AWX Project synchronization successful!"
+              exit 0
+            fi
+
+            if [ "$STATUS" = "failed" ] || \
+               [ "$STATUS" = "error" ] || \
+               [ "$STATUS" = "canceled" ]; then
+              echo "AWX Project synchronization failed!"
+              exit 1
+            fi
+
+            sleep 5
+          done
+
+          echo "Project synchronization timed out!"
+          exit 1
+
       - name: Update AWX Job Template
         env:
           AWX_URL: ${{ secrets.AWX_URL }}
           AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
           AWX_JOB_TEMPLATE_ID: ${{ secrets.AWX_JOB_TEMPLATE_ID }}
-          AWX_CA_CERT: ${{ secrets.AWX_CA_CERT }}
           PLAYBOOK: ${{ steps.selection.outputs.playbook }}
         run: |
-          printf '%s\n' "$AWX_CA_CERT" > awx-ca.pem
+          echo "Updating AWX Job Template..."
+          echo "Selected playbook: $PLAYBOOK"
 
-          curl --fail-with-body --silent --show-error --include \
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --include \
             --cacert awx-ca.pem \
             --request PATCH \
             --header "Authorization: Bearer ${AWX_TOKEN}" \
             --header "Content-Type: application/json" \
             --data "{\"playbook\":\"${PLAYBOOK}\"}" \
-            "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/"
+            "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/")
+
+          echo "AWX Job Template update response:"
+          echo "$RESPONSE"
 
       - name: Launch AWX Job Template
         env:
@@ -110,10 +169,14 @@ jobs:
           AWX_TOKEN: ${{ secrets.AWX_TOKEN }}
           AWX_JOB_TEMPLATE_ID: ${{ secrets.AWX_JOB_TEMPLATE_ID }}
         run: |
+          echo "Launching AWX Job Template..."
+
           curl --fail-with-body --silent --show-error \
             --cacert awx-ca.pem \
             --request POST \
             --header "Authorization: Bearer ${AWX_TOKEN}" \
             --header "Content-Type: application/json" \
             "${AWX_URL%/}/api/v2/job_templates/${AWX_JOB_TEMPLATE_ID}/launch/"
+
+          echo "AWX Job Template launched successfully!"
 ...
