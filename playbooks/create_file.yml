@@ -1,12 +1,10 @@
 ---
-- name: creating a file
+- name: Create a file
   hosts: webservers
-  gather_fasts: false
-  
-  tasks:
-    - name: creating a file
-      ansible.builting.file:
-        path: /opt/cicd.txt
-        state: touch 
-...
+  gather_facts: false
 
+  tasks:
+    - name: Create a file
+      ansible.builtin.file:
+        path: /opt/cicd.txt
+        state: touch
