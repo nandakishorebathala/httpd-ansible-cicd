@@ -1,0 +1,16 @@
+---
+- name: Create DevOps group
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Create devops group
+      ansible.builtin.group:
+        name: stark-solutions
+        state: present
+
+    - name: Display success message
+      ansible.builtin.debug:
+        msg: "DevOps group created successfully on {{ inventory_hostname }}"
+...
