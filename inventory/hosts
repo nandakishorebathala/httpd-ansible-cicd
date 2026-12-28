@@ -1,5 +1,6 @@
 [webservers]
 hemalatha ansible_host=192.168.1.43 ansible_user=ansible
+yogesh    ansible_host=192.168.1.37 ansible_user=ansible
 
 [webservers:vars]
 ansible_become=true
