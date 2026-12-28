@@ -26,7 +26,7 @@
           </head>
           <body>
             <h1>Apache HTTPD deployed through Ansible CI/CD</h1>
-            <p>Deployment managed by GitHub Actions and AWX..!!!</p>
+            <p>Deployment managed by GitHub Actions and AWX..</p>
           </body>
           </html>
         dest: /var/www/html/index.html
