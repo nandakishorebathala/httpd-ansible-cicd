@@ -1,0 +1,12 @@
+---
+- name: Create a directory
+  hosts: webservers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Create CI-CD demo directory
+      ansible.builtin.file:
+        path: /opt/cicd-demo
+        state: directory
+        mode: '0755'
